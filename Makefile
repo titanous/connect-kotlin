@@ -132,6 +132,7 @@ generate: $(PROTOC) buildplugin generateconformance generateexamples ## Generate
 generateconformance: $(PROTOC) buildplugin ## Generate protofiles for conformance tests.
 	rm -rf conformance/client/google-java/build/generated/sources/bufgen || true
 	rm -rf conformance/client/google-javalite/build/generated/sources/bufgen || true
+	rm -rf conformance/bridge/build/generated/sources/bufgen || true
 	buf generate --template conformance/buf.gen.yaml -o conformance/client buf.build/connectrpc/conformance:$(CONFORMANCE_VERSION)
 
 .PHONY: generateexamples

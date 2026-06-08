@@ -31,3 +31,8 @@ plugins:
     protoc_path: .tmp/bin/protoc
     out: google-javalite/build/generated/sources/bufgen
     opt: lite
+  # Host bridge: only needs the conformance messages (lite) to decode host/port.
+  - protoc_builtin: java
+    protoc_path: .tmp/bin/protoc
+    out: ../bridge/build/generated/sources/bufgen
+    opt: lite
