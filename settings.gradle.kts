@@ -10,6 +10,9 @@ if (extra.has("skipAndroid") && extra.get("skipAndroid").toString().toBoolean())
 } else {
     include(":examples:android")
     include(":cronet")
+    include(":conformance:client:cronet-android")
+    include(":conformance:client:cronet-android-google-java")
+    include(":conformance:client:cronet-android-google-javalite")
 }
 include(":examples:generated-google-java")
 include(":examples:generated-google-javalite")
