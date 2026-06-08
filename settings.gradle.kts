@@ -7,6 +7,7 @@ if (extra.has("skipAndroid") && extra.get("skipAndroid").toString().toBoolean())
     println("Skipping Android build (skipAndroid=true)")
 } else {
     include(":examples:android")
+    include(":cronet")
 }
 include(":examples:generated-google-java")
 include(":examples:generated-google-javalite")
