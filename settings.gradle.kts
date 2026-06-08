@@ -1,6 +1,7 @@
 rootProject.name = "connect-kotlin"
 
 include(":conformance:client")
+include(":conformance:client:okhttp")
 include(":conformance:client:google-java")
 include(":conformance:client:google-javalite")
 if (extra.has("skipAndroid") && extra.get("skipAndroid").toString().toBoolean()) {

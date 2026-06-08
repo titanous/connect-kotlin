@@ -34,6 +34,7 @@ sourceSets {
 
 dependencies {
     implementation(project(":conformance:client"))
+    implementation(project(":conformance:client:okhttp"))
     implementation(project(":extensions:google-javalite"))
     implementation(project(":okhttp"))
     implementation(libs.kotlin.coroutines.core)

@@ -17,20 +17,13 @@ package com.connectrpc.conformance.client
 import com.connectrpc.Code
 import com.connectrpc.ConnectException
 import com.connectrpc.Headers
-import com.connectrpc.ProtocolClientConfig
-import com.connectrpc.RequestCompression
 import com.connectrpc.ResponseMessage
-import com.connectrpc.SerializationStrategy
 import com.connectrpc.asConnectException
-import com.connectrpc.compression.GzipCompressionPool
 import com.connectrpc.conformance.client.ClientArgs.UnaryInvokeStyle
 import com.connectrpc.conformance.client.adapt.AnyMessage
 import com.connectrpc.conformance.client.adapt.BidiStreamClient
 import com.connectrpc.conformance.client.adapt.ClientCompatRequest
 import com.connectrpc.conformance.client.adapt.ClientCompatRequest.Cancel
-import com.connectrpc.conformance.client.adapt.ClientCompatRequest.Codec
-import com.connectrpc.conformance.client.adapt.ClientCompatRequest.Compression
-import com.connectrpc.conformance.client.adapt.ClientCompatRequest.HttpVersion
 import com.connectrpc.conformance.client.adapt.ClientCompatRequest.StreamType
 import com.connectrpc.conformance.client.adapt.ClientResponseResult
 import com.connectrpc.conformance.client.adapt.ClientStreamClient
@@ -39,11 +32,7 @@ import com.connectrpc.conformance.client.adapt.ResponseStream
 import com.connectrpc.conformance.client.adapt.ServerStreamClient
 import com.connectrpc.conformance.client.adapt.UnaryClient
 import com.connectrpc.http.Cancelable
-import com.connectrpc.http.HTTPClientInterface
-import com.connectrpc.http.Timeout
 import com.connectrpc.impl.ProtocolClient
-import com.connectrpc.okhttp.ConnectOkHttpClient
-import com.connectrpc.protocols.GETConfiguration
 import com.google.protobuf.MessageLite
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -51,30 +40,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import okhttp3.OkHttpClient
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.HeldCertificate
-import java.security.KeyFactory
-import java.security.KeyPair
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
-import java.security.interfaces.RSAPrivateKey
-import java.security.interfaces.RSAPublicKey
-import java.security.spec.PKCS8EncodedKeySpec
-import java.time.Duration
-import java.util.Base64
 import kotlin.reflect.cast
-import kotlin.time.DurationUnit
-import kotlin.time.toDuration
 
 /**
  * The conformance client. This contains the logic for invoking an
  * RPC and returning a representation of its result.
+ *
+ * HTTP-driver specifics (construction, TLS/protocol selection, and lifecycle
+ * cleanup) are supplied by a [ConformanceTransport], so this class is shared
+ * unchanged across the okhttp (JVM) and Cronet (Android) drivers.
  */
 class Client(
     private val args: ClientArgs,
+    private val transport: ConformanceTransport,
     private val invokerFactory: (ProtocolClient) -> Invoker,
-    private val serializationFactory: (Codec) -> SerializationStrategy,
     private val payloadExtractor: (MessageLite) -> MessageLite,
 ) {
     companion object {
@@ -95,9 +74,9 @@ class Client(
     }
 
     suspend fun handle(req: ClientCompatRequest): ClientResponseResult {
-        val (httpClient, protocolClient) = getClient(req)
+        val client = transport.newClient(req)
         try {
-            val invoker = invokerFactory(protocolClient)
+            val invoker = invokerFactory(client.protocolClient)
             val service = req.service
             if (service != CONFORMANCE_SERVICE_NAME) {
                 throw RuntimeException("service $service is not known")
@@ -113,9 +92,8 @@ class Client(
                 else -> throw RuntimeException("method ${req.method} is not known")
             }
         } finally {
-            // Clean-up HTTP client.
-            httpClient.connectionPool.evictAll()
-            httpClient.dispatcher.executorService.shutdown()
+            // Clean up the HTTP client (driver-specific).
+            client.close()
         }
     }
 
@@ -476,128 +454,6 @@ class Client(
             trailers = trailers,
             numUnsentRequests = numUnsent,
         )
-    }
-
-    private fun getClient(req: ClientCompatRequest): Pair<OkHttpClient, ProtocolClient> {
-        // TODO: cache/re-use clients instead of creating a new one for every request
-        val serializationStrategy = serializationFactory(req.codec)
-        val useTls = !req.serverTlsCert.isEmpty
-        val scheme = if (useTls) "https" else "http"
-        val host = "$scheme://${req.host}:${req.port}"
-        var clientBuilder = OkHttpClient.Builder()
-            .protocols(asOkHttpProtocols(req.httpVersion, useTls))
-            .connectTimeout(Duration.ofMinutes(1))
-
-        args.verbose.withPrefix("okhttp3 events: ").verbosity(4) {
-            clientBuilder = clientBuilder.eventListener(OkHttpEventTracer(this))
-        }
-
-        if (useTls) {
-            val certs = certs(req)
-            clientBuilder = clientBuilder.sslSocketFactory(certs.sslSocketFactory(), certs.trustManager)
-        }
-        // TODO: need to support max receive bytes and use req.receiveLimitBytes
-        val getConfig = if (req.useGetHttpMethod) GETConfiguration.Enabled else GETConfiguration.Disabled
-        val requestCompression =
-            if (req.compression == Compression.GZIP) {
-                RequestCompression(0, GzipCompressionPool)
-            } else {
-                null
-            }
-        val compressionPools =
-            if (req.compression == Compression.GZIP) {
-                listOf(GzipCompressionPool)
-            } else {
-                emptyList()
-            }
-        val httpClient = ConnectOkHttpClient.configureClient(clientBuilder).build()
-        var connectHttpClient: HTTPClientInterface = ConnectOkHttpClient(httpClient)
-        args.verbose.withPrefix("http client interface: ").verbosity(3) {
-            connectHttpClient = TracingHTTPClient(connectHttpClient, this)
-        }
-        var timeoutScheduler = Timeout.DEFAULT_SCHEDULER
-        args.verbose.verbosity(3) {
-            val verbosePrinter = this
-            timeoutScheduler = object : Timeout.Scheduler {
-                override fun scheduleTimeout(delay: kotlin.time.Duration, action: Cancelable): Timeout {
-                    verbosePrinter.println("Scheduling timeout in $delay...")
-                    val timeout = Timeout.DEFAULT_SCHEDULER.scheduleTimeout(delay) {
-                        verbosePrinter.println("Timeout elapsed! Cancelling...")
-                        action()
-                    }
-                    return timeout
-                }
-            }
-        }
-        return Pair(
-            httpClient,
-            ProtocolClient(
-                httpClient = connectHttpClient,
-                ProtocolClientConfig(
-                    host = host,
-                    serializationStrategy = serializationStrategy,
-                    networkProtocol = req.protocol,
-                    getConfiguration = getConfig,
-                    requestCompression = requestCompression,
-                    compressionPools = compressionPools,
-                    timeoutScheduler = timeoutScheduler,
-                    timeoutOracle = {
-                        if (req.timeoutMs == 0) {
-                            null
-                        } else {
-                            req.timeoutMs.toDuration(DurationUnit.MILLISECONDS)
-                        }
-                    },
-                ),
-            ),
-        )
-    }
-
-    private fun asOkHttpProtocols(httpVersion: HttpVersion, useTls: Boolean): List<okhttp3.Protocol> {
-        return when (httpVersion) {
-            HttpVersion.HTTP_1_1 -> listOf(okhttp3.Protocol.HTTP_1_1)
-
-            HttpVersion.HTTP_2 ->
-                if (useTls) {
-                    // okhttp *requires* that protocols contains HTTP_1_1
-                    // or H2_PRIOR_KNOWLEDGE. So we leave 1.1 in here, but
-                    // expect HTTP/2 to always be used in practice since it
-                    // should be negotiated during TLS handshake,
-                    listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1)
-                } else {
-                    listOf(okhttp3.Protocol.H2_PRIOR_KNOWLEDGE)
-                }
-        }
-    }
-
-    private fun certs(req: ClientCompatRequest): HandshakeCertificates {
-        val certificateAuthority = req.serverTlsCert.newInput().use { stream ->
-            CertificateFactory.getInstance("X.509").generateCertificate(stream) as X509Certificate
-        }
-        val result = HandshakeCertificates.Builder()
-            .addTrustedCertificate(certificateAuthority)
-
-        val creds = req.clientTlsCreds ?: return result.build()
-
-        val certificate = creds.cert.newInput().use { stream ->
-            CertificateFactory.getInstance("X.509").generateCertificate(stream) as X509Certificate
-        }
-        val publicKey = certificate.publicKey as RSAPublicKey
-        val privateKeyBytes = creds.key.newInput().bufferedReader().use { stream ->
-            val lines = stream.readLines().toMutableList()
-            // Remove BEGIN RSA PRIVATE KEY / END RSA PRIVATE KEY lines
-            lines.removeFirst()
-            lines.removeLast()
-            Base64.getDecoder().decode(lines.joinToString(separator = ""))
-        }
-        val privateKey = KeyFactory.getInstance("RSA")
-            .generatePrivate(PKCS8EncodedKeySpec(privateKeyBytes)) as RSAPrivateKey
-        if (publicKey.modulus != privateKey.modulus) {
-            throw Exception("key does not match cert") // or other error handling
-        }
-        return result
-            .heldCertificate(HeldCertificate(KeyPair(publicKey, privateKey), certificate))
-            .build()
     }
 
     private fun <M : MessageLite> fromAny(

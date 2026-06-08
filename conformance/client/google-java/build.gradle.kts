@@ -41,6 +41,11 @@ dependencies {
         // we pull in the full runtime for this module.
         exclude(group = "com.google.protobuf", module = "protobuf-javalite")
     }
+    implementation(project(":conformance:client:okhttp")) {
+        // Same reason as above: the okhttp transport pulls in the shared
+        // module (and thus javalite) transitively.
+        exclude(group = "com.google.protobuf", module = "protobuf-javalite")
+    }
     implementation(project(":extensions:google-java"))
     implementation(project(":okhttp"))
     implementation(libs.kotlin.coroutines.core)

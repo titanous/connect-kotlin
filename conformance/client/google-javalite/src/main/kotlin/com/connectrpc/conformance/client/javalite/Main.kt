@@ -17,6 +17,7 @@ package com.connectrpc.conformance.client.javalite
 import com.connectrpc.conformance.client.Client
 import com.connectrpc.conformance.client.ClientArgs
 import com.connectrpc.conformance.client.ConformanceClientLoop
+import com.connectrpc.conformance.client.okhttp.OkHttpConformanceTransport
 
 fun main(args: Array<String>) {
     val clientArgs = ClientArgs.parseArgs(args)
@@ -27,8 +28,8 @@ fun main(args: Array<String>) {
     )
     val client = Client(
         args = clientArgs,
+        transport = OkHttpConformanceTransport(clientArgs, JavaLiteHelpers::serializationStrategy),
         invokerFactory = ::JavaLiteInvoker,
-        serializationFactory = JavaLiteHelpers::serializationStrategy,
         payloadExtractor = JavaLiteHelpers::extractPayload,
     )
     loop.run(System.`in`, System.out, client)

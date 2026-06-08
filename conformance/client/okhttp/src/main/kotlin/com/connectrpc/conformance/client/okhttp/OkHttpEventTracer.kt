@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package com.connectrpc.conformance.client
+package com.connectrpc.conformance.client.okhttp
 
+import com.connectrpc.conformance.client.VerbosePrinter
 import com.connectrpc.okhttp.originalCode
 import okhttp3.Call
 import okhttp3.Connection
