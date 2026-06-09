@@ -21,6 +21,7 @@ import org.chromium.net.NetworkException
 import org.chromium.net.UploadDataProvider
 import org.chromium.net.UploadDataSink
 import java.nio.ByteBuffer
+import java.util.concurrent.Executor
 
 /**
  * Determines whether a content-type indicates the gRPC protocol (as opposed to
@@ -38,12 +39,20 @@ internal fun contentTypeIsGrpc(contentType: String): Boolean {
 /**
  * Builds the list of headers to add to a Cronet request.
  *
- * - Multi-value headers are preserved (one pair per value).
+ * - Multi-value headers are combined into a single comma-separated value: Cronet's
+ *   `addHeader` overwrites (rather than appends) on duplicate names, so emitting one
+ *   pair per value would silently drop all but the last. Comma joining is the standard
+ *   HTTP/gRPC list syntax and round-trips back to multiple values at the server.
  * - Pseudo-headers (names beginning with ":") are dropped; Cronet/HTTP2 owns those.
  * - `content-type` is emitted from [contentType] unless [headers] already carries one
- *   (case-insensitive), to avoid duplication.
+ *   (case-insensitive), to avoid duplication. When [includeContentType] is false (GET
+ *   requests, which have no body) it is never sent, even if present in [headers].
  */
-internal fun headersToAdd(headers: Headers, contentType: String): List<Pair<String, String>> {
+internal fun headersToAdd(
+    headers: Headers,
+    contentType: String,
+    includeContentType: Boolean = true,
+): List<Pair<String, String>> {
     val result = ArrayList<Pair<String, String>>()
     var hasContentType = false
     for ((key, values) in headers) {
@@ -53,18 +62,79 @@ internal fun headersToAdd(headers: Headers, contentType: String): List<Pair<Stri
         }
         if (key.equals(CONTENT_TYPE_HEADER, ignoreCase = true)) {
             hasContentType = true
+            if (!includeContentType) {
+                continue
+            }
         }
-        for (value in values) {
-            result.add(key to value)
+        if (values.isEmpty()) {
+            continue
         }
+        result.add(key to values.joinToString(","))
     }
-    if (!hasContentType) {
+    if (includeContentType && !hasContentType) {
         result.add(CONTENT_TYPE_HEADER to contentType)
     }
     return result
 }
 
 internal const val CONTENT_TYPE_HEADER = "content-type"
+internal const val CONTENT_ENCODING_HEADER = "content-encoding"
+
+/**
+ * Returns these headers without the `content-encoding` entry.
+ *
+ * Cronet transparently decodes gzip/deflate/br response bodies for [UrlRequest]s (even
+ * when the application sets its own `Accept-Encoding`, unlike okhttp), but leaves the
+ * `content-encoding` response header in place. Stripping it prevents the protocol layer
+ * from attempting to decompress a body Cronet has already decompressed.
+ */
+internal fun Headers.withoutContentEncoding(): Headers {
+    return if (containsKey(CONTENT_ENCODING_HEADER)) this - CONTENT_ENCODING_HEADER else this
+}
+
+/**
+ * Wraps an [Executor] so that submitted tasks run one at a time, in submission order,
+ * never concurrently.
+ *
+ * Cronet only guarantees that a request's callbacks are delivered in order if the
+ * Executor it was given does not run them concurrently. The driver's shared executor may
+ * be multi-threaded, so each request/stream wraps it in a fresh [SerializingExecutor]:
+ * callbacks for a single request are serialized (fixing races between, e.g.,
+ * `onResponseTrailersReceived` and `onSucceeded`), while different requests still run
+ * concurrently on the underlying pool.
+ */
+internal class SerializingExecutor(private val delegate: Executor) : Executor {
+    private val lock = Any()
+    private val queue = ArrayDeque<Runnable>()
+    private var draining = false
+
+    override fun execute(command: Runnable) {
+        synchronized(lock) {
+            queue.addLast(command)
+            if (draining) {
+                return
+            }
+            draining = true
+        }
+        delegate.execute {
+            while (true) {
+                val task = synchronized(lock) {
+                    val next = queue.removeFirstOrNull()
+                    if (next == null) {
+                        draining = false
+                    }
+                    next
+                } ?: return@execute
+                // A throwing task must not abort draining (that would strand queued
+                // callbacks and hang the request); isolate each task's failure.
+                try {
+                    task.run()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+}
 
 /**
  * Lower-cases header names and groups values into a multimap, matching the

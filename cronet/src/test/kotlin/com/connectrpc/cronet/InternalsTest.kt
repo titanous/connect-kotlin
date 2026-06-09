@@ -51,13 +51,35 @@ class InternalsTest {
     // --- Header mapping & Content-Type derivation (AC1.4, AC1.8) ---
 
     @Test
-    fun multiValueHeadersArePreserved() {
+    fun multiValueHeadersAreCommaJoined() {
+        // Cronet's addHeader overwrites on duplicate names, so multi-value headers must
+        // be combined into a single comma-separated value to avoid dropping all but the last.
         val headers = mapOf(
             "x-custom" to listOf("a", "b"),
             "x-single" to listOf("c"),
         )
         val result = headersToAdd(headers, "application/proto")
-        assertThat(result).contains("x-custom" to "a", "x-custom" to "b", "x-single" to "c")
+        assertThat(result).contains("x-custom" to "a,b", "x-single" to "c")
+        assertThat(result.count { it.first == "x-custom" }).isEqualTo(1)
+    }
+
+    @Test
+    fun contentTypeIsOmittedForGetRequests() {
+        val headers = mapOf("Content-Type" to listOf("application/proto"), "x-custom" to listOf("a"))
+        val result = headersToAdd(headers, "application/proto", includeContentType = false)
+        assertThat(result).containsExactly("x-custom" to "a")
+        assertThat(result.any { it.first.equals(CONTENT_TYPE_HEADER, ignoreCase = true) }).isFalse()
+    }
+
+    @Test
+    fun withoutContentEncodingStripsHeader() {
+        val headers = mapOf(
+            "content-encoding" to listOf("gzip"),
+            "content-type" to listOf("application/proto"),
+        )
+        val stripped = headers.withoutContentEncoding()
+        assertThat(stripped).doesNotContainKey("content-encoding")
+        assertThat(stripped).containsKey("content-type")
     }
 
     @Test

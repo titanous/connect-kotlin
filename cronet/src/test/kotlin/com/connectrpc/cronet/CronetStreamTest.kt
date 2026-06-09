@@ -42,9 +42,10 @@ class CronetStreamTest {
         cb.onResponseHeadersReceived(fake, response(200, mapOf("content-type" to "application/grpc")))
         // Two enveloped messages coalesced into one read.
         val payload = envelope("one".toByteArray()) + envelope("two".toByteArray())
-        cb.onReadCompleted(fake, response(200), readBuffer(payload), true)
+        // Cronet delivers trailers before the end-of-stream read, and the response is
+        // complete at end-of-stream (onSucceeded may not fire while the send side is open).
         cb.onResponseTrailersReceived(fake, response(200), headerBlock(mapOf("grpc-status" to "0")))
-        cb.onSucceeded(fake, response(200))
+        cb.onReadCompleted(fake, response(200), readBuffer(payload), true)
 
         assertThat(results[0]).isInstanceOf(StreamResult.Headers::class.java)
         assertThat((results[0] as StreamResult.Headers).headers["content-type"]).containsExactly("application/grpc")

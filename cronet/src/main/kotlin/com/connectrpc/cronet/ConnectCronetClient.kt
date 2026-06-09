@@ -88,16 +88,20 @@ class ConnectCronetClient(
 
     private fun unaryViaUrlRequest(request: UnaryHTTPRequest, onResult: (HTTPResponse) -> Unit): Cancelable {
         val callback = UnaryUrlRequestCallback(onResult)
+        // Serialize this request's callbacks so body reads and completion never race.
+        val callbackExecutor = SerializingExecutor(executor)
         val builder = cronetEngine
-            .newUrlRequestBuilder(request.url.toString(), callback, executor)
+            .newUrlRequestBuilder(request.url.toString(), callback, callbackExecutor)
             .setHttpMethod(request.httpMethod.string)
-        for ((name, value) in headersToAdd(request.headers, request.contentType)) {
+        // GET requests carry no body and must not send a content-type header.
+        val includeContentType = request.httpMethod == HTTPMethod.POST
+        for ((name, value) in headersToAdd(request.headers, request.contentType, includeContentType)) {
             builder.addHeader(name, value)
         }
         if (request.httpMethod == HTTPMethod.POST) {
             // Snapshot the body so rewind() can replay it, leaving the original intact.
             val bodyBytes = request.message.copy().readByteArray()
-            builder.setUploadDataProvider(BufferUploadDataProvider(bodyBytes), executor)
+            builder.setUploadDataProvider(BufferUploadDataProvider(bodyBytes), callbackExecutor)
         }
         val urlRequest = builder.build()
         urlRequest.start()
@@ -170,10 +174,14 @@ class ConnectCronetClient(
             if (!completed.compareAndSet(false, true)) {
                 return
             }
+            // Cronet already decoded any content-encoding; strip the header so the
+            // protocol layer does not try to decompress the (now plain) body again.
+            val headers = (info?.allHeadersAsList?.toLowerCaseKeysMultiMap() ?: emptyMap())
+                .withoutContentEncoding()
             onResult(
                 HTTPResponse(
                     status = info?.httpStatusCode,
-                    headers = info?.allHeadersAsList?.toLowerCaseKeysMultiMap() ?: emptyMap(),
+                    headers = headers,
                     message = body,
                     trailers = emptyMap(),
                     cause = cause,

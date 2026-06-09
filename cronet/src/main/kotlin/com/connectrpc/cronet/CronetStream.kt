@@ -25,7 +25,12 @@ import com.connectrpc.http.HTTPResponse
 import com.connectrpc.http.Stream
 import com.connectrpc.http.UnaryHTTPRequest
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okio.Buffer
@@ -53,8 +58,11 @@ internal fun newBidirectionalStream(
     onResult: suspend (StreamResult<Buffer>) -> Unit,
 ): Stream {
     val handler = CronetStream(onResult)
+    // Serialize this stream's callbacks; Cronet only delivers them in order when the
+    // executor never runs them concurrently.
+    val callbackExecutor = SerializingExecutor(executor)
     val builder = cronetEngine
-        .newBidirectionalStreamBuilder(request.url.toString(), handler.callback, executor)
+        .newBidirectionalStreamBuilder(request.url.toString(), handler.callback, callbackExecutor)
         .setHttpMethod(HTTPMethod.POST.string) // streams are always POSTs
         .delayRequestHeadersUntilFirstFlush(true)
     for ((name, value) in headersToAdd(request.headers, request.contentType)) {
@@ -81,8 +89,11 @@ internal fun grpcUnaryViaBidirectionalStream(
 ): Cancelable {
     val bytes = request.message.copy().readByteArray()
     val callback = GrpcUnaryCallback(onResult, bytes)
+    // Serialize callbacks so trailers (onResponseTrailersReceived) are always visible
+    // before completion (onSucceeded); Cronet requires a non-concurrent executor.
+    val callbackExecutor = SerializingExecutor(executor)
     val builder = cronetEngine
-        .newBidirectionalStreamBuilder(request.url.toString(), callback, executor)
+        .newBidirectionalStreamBuilder(request.url.toString(), callback, callbackExecutor)
         .setHttpMethod(HTTPMethod.POST.string)
         .delayRequestHeadersUntilFirstFlush(true)
     for ((name, value) in headersToAdd(request.headers, request.contentType)) {
@@ -101,7 +112,7 @@ internal fun grpcUnaryViaBidirectionalStream(
  * mapped error) are surfaced via [onResult].
  */
 internal class CronetStream(
-    private val onResult: suspend (StreamResult<Buffer>) -> Unit,
+    onResult: suspend (StreamResult<Buffer>) -> Unit,
 ) {
     private val reframer = EnvelopeReframer()
     private val writeMutex = Mutex()
@@ -113,6 +124,27 @@ internal class CronetStream(
     @Volatile
     private var trailers: Trailers = emptyMap()
     private lateinit var stream: BidirectionalStream
+
+    // Results are handed off to a dedicated consumer coroutine rather than invoked
+    // directly from Cronet's callbacks. Cronet callbacks must never block (a blocked
+    // callback thread would stall onWriteCompleted and deadlock a full-duplex stream),
+    // and suspending onResult here would do exactly that. The unbounded channel keeps a
+    // single FIFO ordering of Headers -> Message* -> Complete; the consumer applies
+    // backpressure to the application without holding up the network thread.
+    private val results = Channel<StreamResult<Buffer>>(Channel.UNLIMITED)
+    private val consumerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+    init {
+        consumerScope.launch {
+            try {
+                for (result in results) {
+                    onResult(result)
+                }
+            } finally {
+                consumerScope.cancel()
+            }
+        }
+    }
 
     val callback = object : BidirectionalStream.Callback() {
         override fun onStreamReady(stream: BidirectionalStream) {
@@ -148,7 +180,17 @@ internal class CronetStream(
             for (message in messages) {
                 emit(StreamResult.Message(message))
             }
-            if (!endOfStream) {
+            if (endOfStream) {
+                // The server has finished responding. Any HTTP trailers are guaranteed to
+                // have been delivered (onResponseTrailersReceived precedes the end-of-stream
+                // read), so the response is complete now. We deliberately complete here
+                // rather than waiting for onSucceeded: onSucceeded only fires once BOTH
+                // directions close, but the request (send) side may still be open (e.g. a
+                // server-streaming RPC, or a server that ends early), which would hang the
+                // RPC forever. The protocol layer cancels the half-open stream via
+                // onReceiveClose once it observes this completion.
+                emitComplete(null)
+            } else {
                 byteBuffer.clear()
                 stream.read(byteBuffer)
             }
@@ -247,7 +289,8 @@ internal class CronetStream(
     }
 
     private fun emit(result: StreamResult<Buffer>) {
-        runBlocking { onResult(result) }
+        // Non-blocking handoff to the consumer coroutine; UNLIMITED channel never rejects.
+        results.trySend(result)
     }
 
     private fun emitComplete(cause: ConnectException?) {
@@ -260,6 +303,8 @@ internal class CronetStream(
             cause ?: IOException("stream completed"),
         )
         emit(StreamResult.Complete(cause = cause, trailers = trailers))
+        // No further results will be produced; closing lets the consumer finish draining.
+        results.close()
     }
 }
 
