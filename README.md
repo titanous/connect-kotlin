@@ -102,6 +102,18 @@ Comprehensive documentation for everything, including
 [interceptors][interceptors], [streaming][streaming], and [error handling][error-handling]
 is available on the [connectrpc.com website][getting-started].
 
+## HTTP Drivers
+
+Connect-Kotlin talks to the network through a pluggable HTTP driver that implements
+`HTTPClientInterface`. Two drivers are available:
+
+- **`connect-kotlin-okhttp`** — the default [OkHttp][okhttp]-based driver. Works on the
+  JVM and Android and supports HTTP/1.1 and HTTP/2, including streaming over both.
+- **[`connect-kotlin-cronet`](./cronet/README.md)** — an Android-only driver built on
+  Google Play Services [Cronet][cronet]. See its [README](./cronet/README.md) for setup
+  (`CronetProviderInstaller`), TLS trust via Network Security Config, and limitations
+  (no mTLS, no cleartext HTTP/2, HTTP/2-only streaming).
+
 ## Generation Options
 
 | **Option**                     | **Type** | **Default** | **Details**                                     |
@@ -165,12 +177,14 @@ Offered under the [Apache 2 license][license].
 [connect-protocol]: https://connectrpc.com/docs/protocol
 [connect-swift]: https://github.com/connectrpc/connect-swift
 [connect-es]: https://www.npmjs.com/package/@connectrpc/connect
+[cronet]: https://developer.android.com/develop/connectivity/cronet
 [error-handling]: https://connectrpc.com/docs/kotlin/errors
 [getting-started]: https://connectrpc.com/docs/kotlin/getting-started
 [grpc-protocol]: https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md
 [grpc-web-protocol]: https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-WEB.md
 [interceptors]: https://connectrpc.com/docs/kotlin/interceptors
 [license]: https://github.com/connectrpc/connect-kotlin/blob/main/LICENSE
+[okhttp]: https://square.github.io/okhttp/
 [protobuf]: https://developers.google.com/protocol-buffers
 [protocol]: https://connectrpc.com/docs/protocol
 [server reflection]: https://github.com/connectrpc/grpcreflect-go
