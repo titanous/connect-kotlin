@@ -173,7 +173,7 @@ licenseheaders: $(BIN)/license-headers ## Format all files, adding license heade
 .PHONY: lint
 lint: ## Run lint.
 	buf lint
-	./gradlew $(GRADLE_ARGS) spotlessCheck
+	./gradlew $(GRADLE_ARGS) spotlessCheck detekt
 
 .PHONY: lintfix
 lintfix: ## Applies the lint changes.

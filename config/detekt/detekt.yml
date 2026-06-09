@@ -1,0 +1,66 @@
+# Detekt configuration for connect-kotlin.
+#
+# This builds upon detekt's default rule set (buildUponDefaultConfig = true in the root
+# build script); only deviations from the defaults are listed here. The detekt task fails
+# the build on any reported issue.
+#
+# Formatting and stylistic concerns are owned by ktlint (via spotless); detekt is scoped
+# to higher-level static analysis. Rules that this codebase intentionally and pervasively
+# does not follow are disabled here with a rationale rather than baselined or refactored.
+
+complexity:
+  LongMethod:
+    # Conformance dispatch and some protocol builders are legitimately long.
+    active: false
+  CyclomaticComplexMethod:
+    active: false
+  TooManyFunctions:
+    active: false
+  LargeClass:
+    active: false
+
+exceptions:
+  TooGenericExceptionThrown:
+    # The library deliberately throws IllegalStateException/RuntimeException in a number
+    # of places; broad throws are part of its error model.
+    active: false
+  TooGenericExceptionCaught:
+    # Networking/serialization code catches broad Throwable/Exception to translate it
+    # into a typed ConnectException.
+    active: false
+  RethrowCaughtException:
+    active: false
+  ThrowingExceptionsWithoutMessageOrCause:
+    active: false
+  ThrowingExceptionFromFinally:
+    active: false
+
+empty-blocks:
+  EmptyFunctionBlock:
+    # Overridden no-op methods (e.g. test fakes, default callbacks) are intentional.
+    ignoreOverridden: true
+
+naming:
+  TopLevelPropertyNaming:
+    active: false
+
+style:
+  # ktlint (via spotless) already owns formatting/style; avoid duplicate, conflicting
+  # opinions and keep detekt focused on potential-bug and complexity rules.
+  MagicNumber:
+    # HTTP status codes, envelope header sizes, and buffer sizes read clearly inline.
+    active: false
+  ThrowsCount:
+    # Protocol/envelope parsing methods have several distinct failure points.
+    active: false
+  ForbiddenComment:
+    # TODO/FIXME markers are used intentionally.
+    active: false
+  ReturnCount:
+    active: false
+  MaxLineLength:
+    active: false
+  LoopWithTooManyJumpStatements:
+    active: false
+  UtilityClassWithPublicConstructor:
+    active: false

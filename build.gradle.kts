@@ -1,4 +1,5 @@
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import org.gradle.api.tasks.SourceTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinVersion
 import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
@@ -6,6 +7,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinJvmCompile
 plugins {
     alias(libs.plugins.spotless)
     alias(libs.plugins.dokka)
+    alias(libs.plugins.detekt)
 }
 
 apply(plugin = "com.vanniktech.maven.publish.base")
@@ -53,6 +55,26 @@ allprojects {
     }
     apply(plugin = "com.diffplug.spotless")
     apply(plugin = "org.jetbrains.dokka")
+
+    // Apply detekt only once a module's primary language plugin is in place. Applying it
+    // eagerly (e.g. unconditionally here) pulls in java-base before AGP's built-in Kotlin
+    // and breaks Android library/application modules on AGP 9.
+    val applyDetekt = {
+        apply(plugin = "dev.detekt")
+        detekt {
+            buildUponDefaultConfig = true
+            config.setFrom(rootProject.file("config/detekt/detekt.yml"))
+        }
+        // Generated Protobuf sources (e.g. the conformance bufgen output) are wired into
+        // some modules' source sets; keep them out of static analysis.
+        tasks.matching { it.name == "detekt" }.configureEach {
+            (this as SourceTask).exclude("**/build/**", "**/generated/**", "**/bufgen/**")
+        }
+    }
+    plugins.withId("org.jetbrains.kotlin.jvm") { applyDetekt() }
+    plugins.withId("com.android.library") { applyDetekt() }
+    plugins.withId("com.android.application") { applyDetekt() }
+
     spotless {
         isEnforceCheck = false // Disables lint on gradle builds.
         kotlin {
