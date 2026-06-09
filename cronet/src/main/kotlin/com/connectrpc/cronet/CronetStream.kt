@@ -24,6 +24,7 @@ import com.connectrpc.http.HTTPRequest
 import com.connectrpc.http.HTTPResponse
 import com.connectrpc.http.Stream
 import com.connectrpc.http.UnaryHTTPRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -294,13 +295,20 @@ internal class CronetStream(
         val bytes = buffer.readByteArray()
         return writeMutex.withLock {
             if (completed.get()) {
-                Result.failure(IOException("cannot send: stream is closed"))
-            } else {
+                return@withLock Result.failure(IOException("cannot send: stream is closed"))
+            }
+            try {
                 val byteBuffer = ByteBuffer.allocateDirect(bytes.size)
                 byteBuffer.put(bytes)
                 byteBuffer.flip()
                 awaitWrite(byteBuffer, endOfStream = false)
                 Result.success(Unit)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // A write that the stream completion failed (or that raced completion)
+                // surfaces as a failed send rather than a thrown exception.
+                Result.failure(e)
             }
         }
     }
@@ -330,6 +338,14 @@ internal class CronetStream(
     private suspend fun awaitWrite(byteBuffer: ByteBuffer, endOfStream: Boolean) {
         val done = CompletableDeferred<Unit>()
         pendingWrite.set(done)
+        // Re-check after installing: emitComplete may have flipped `completed` and cleared
+        // pendingWrite between doSend's check and this set, in which case no onWriteCompleted
+        // (or completion-driven failure) will ever resolve `done`. Fail fast instead of
+        // suspending forever on done.await().
+        if (completed.get()) {
+            pendingWrite.compareAndSet(done, null)
+            throw IOException("cannot send: stream is closed")
+        }
         stream.write(byteBuffer, endOfStream)
         stream.flush()
         done.await()

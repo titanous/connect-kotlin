@@ -30,6 +30,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class CronetStreamTest {
     // Runs tasks inline; the next-read posts in CronetStream just call straight through.
@@ -112,6 +113,35 @@ class CronetStreamTest {
     }
 
     @Test
+    fun deferNextReadUntilConsumerDrains() = runBlockingTest {
+        // The consumer blocks while delivering the first message; the next Cronet read must
+        // be withheld until it drains, applying backpressure to the network.
+        val gate = CountDownLatch(1)
+        val results = CopyOnWriteArrayList<StreamResult<Buffer>>()
+        val cronetStream = CronetStream({ result ->
+            results.add(result)
+            if (result is StreamResult.Message) {
+                gate.await()
+            }
+        }, directExecutor)
+        val fake = FakeBidirectionalStream()
+        cronetStream.attach(fake)
+
+        val cb = cronetStream.callback
+        cb.onResponseHeadersReceived(fake, response(200, mapOf("content-type" to "application/grpc")))
+        assertThat(fake.readCount.get()).isEqualTo(1) // initial read issued
+        cb.onReadCompleted(fake, response(200), readBuffer(envelope("a".toByteArray())), false)
+
+        // Consumer is parked delivering the message; no further read may be issued.
+        awaitCondition { results.any { it is StreamResult.Message } }
+        assertThat(fake.readCount.get()).isEqualTo(1)
+
+        gate.countDown() // let the consumer finish; the next read is now issued
+        awaitCondition { fake.readCount.get() == 2 }
+        assertThat(fake.readCount.get()).isEqualTo(2)
+    }
+
+    @Test
     fun sendClosePerformsEmptyEndOfStreamWrite() = runBlockingTest {
         val cronetStream = CronetStream({ }, directExecutor)
         val fake = FakeBidirectionalStream()
@@ -168,6 +198,14 @@ class CronetStreamTest {
         check(results.size >= atLeast) { "expected >= $atLeast results, got ${results.size}" }
     }
 
+    private fun awaitCondition(timeoutMs: Long = 2_000, predicate: () -> Boolean) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000
+        while (!predicate() && System.nanoTime() < deadlineNanos) {
+            Thread.sleep(5)
+        }
+        check(predicate()) { "condition not met within ${timeoutMs}ms" }
+    }
+
     private fun envelope(payload: ByteArray): ByteArray {
         val buffer = Buffer()
         buffer.writeByte(0)
@@ -193,6 +231,7 @@ class CronetStreamTest {
         @Volatile var lastEndOfStream: Boolean = false
 
         @Volatile var canceled: Boolean = false
+        val readCount = AtomicInteger(0)
         private val writeLatch = CountDownLatch(1)
 
         fun awaitWrite() {
@@ -200,7 +239,9 @@ class CronetStreamTest {
         }
 
         override fun start() {}
-        override fun read(buffer: ByteBuffer) {}
+        override fun read(buffer: ByteBuffer) {
+            readCount.incrementAndGet()
+        }
         override fun write(buffer: ByteBuffer, endOfStream: Boolean) {
             lastWritten = buffer
             lastEndOfStream = endOfStream
