@@ -83,6 +83,20 @@ class InternalsTest {
     }
 
     @Test
+    fun withoutContentEncodingKeepsCodingsCronetDoesNotDecode() {
+        // Cronet does not transparently decode e.g. zstd, so the header must survive for
+        // the protocol layer to handle (never silently swallow an unexpected coding).
+        val headers = mapOf("content-encoding" to listOf("zstd"))
+        assertThat(headers.withoutContentEncoding()).containsKey("content-encoding")
+    }
+
+    @Test
+    fun withoutContentEncodingIgnoresIdentity() {
+        val headers = mapOf("content-encoding" to listOf("identity"))
+        assertThat(headers.withoutContentEncoding()).doesNotContainKey("content-encoding")
+    }
+
+    @Test
     fun contentTypeIsAddedWhenAbsent() {
         val result = headersToAdd(emptyMap(), "application/connect+proto")
         assertThat(result).containsExactly(CONTENT_TYPE_HEADER to "application/connect+proto")

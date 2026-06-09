@@ -81,15 +81,28 @@ internal const val CONTENT_TYPE_HEADER = "content-type"
 internal const val CONTENT_ENCODING_HEADER = "content-encoding"
 
 /**
- * Returns these headers without the `content-encoding` entry.
+ * Codings that Cronet transparently decodes on a [UrlRequest] response body.
+ */
+private val CRONET_DECODED_ENCODINGS = setOf("gzip", "x-gzip", "deflate", "br")
+
+/**
+ * Returns these headers with the `content-encoding` entry removed *only* when every coding
+ * it lists is one Cronet transparently decodes (gzip/deflate/br).
  *
- * Cronet transparently decodes gzip/deflate/br response bodies for [UrlRequest]s (even
- * when the application sets its own `Accept-Encoding`, unlike okhttp), but leaves the
- * `content-encoding` response header in place. Stripping it prevents the protocol layer
- * from attempting to decompress a body Cronet has already decompressed.
+ * Cronet decodes those response bodies for [UrlRequest]s even when the application sets
+ * its own `Accept-Encoding` (unlike okhttp) but leaves the `content-encoding` header in
+ * place; stripping it then prevents the protocol layer from decompressing a body Cronet
+ * already decompressed. Any other coding is left intact so the protocol layer can handle
+ * it (and so an unexpected coding is never silently swallowed).
  */
 internal fun Headers.withoutContentEncoding(): Headers {
-    return if (containsKey(CONTENT_ENCODING_HEADER)) this - CONTENT_ENCODING_HEADER else this
+    val encodings = this[CONTENT_ENCODING_HEADER] ?: return this
+    val allDecodedByCronet = encodings
+        .flatMap { value -> value.split(",") }
+        .map { it.trim().lowercase() }
+        .filter { it.isNotEmpty() && it != "identity" }
+        .all { it in CRONET_DECODED_ENCODINGS }
+    return if (allDecodedByCronet) this - CONTENT_ENCODING_HEADER else this
 }
 
 /**

@@ -42,6 +42,7 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 private const val READ_BUFFER_SIZE = 32 * 1024
@@ -57,10 +58,10 @@ internal fun newBidirectionalStream(
     request: HTTPRequest,
     onResult: suspend (StreamResult<Buffer>) -> Unit,
 ): Stream {
-    val handler = CronetStream(onResult)
     // Serialize this stream's callbacks; Cronet only delivers them in order when the
     // executor never runs them concurrently.
     val callbackExecutor = SerializingExecutor(executor)
+    val handler = CronetStream(onResult, callbackExecutor)
     val builder = cronetEngine
         .newBidirectionalStreamBuilder(request.url.toString(), handler.callback, callbackExecutor)
         .setHttpMethod(HTTPMethod.POST.string) // streams are always POSTs
@@ -113,6 +114,7 @@ internal fun grpcUnaryViaBidirectionalStream(
  */
 internal class CronetStream(
     onResult: suspend (StreamResult<Buffer>) -> Unit,
+    private val callbackExecutor: Executor,
 ) {
     private val reframer = EnvelopeReframer()
     private val writeMutex = Mutex()
@@ -125,24 +127,54 @@ internal class CronetStream(
     private var trailers: Trailers = emptyMap()
     private lateinit var stream: BidirectionalStream
 
-    // Results are handed off to a dedicated consumer coroutine rather than invoked
-    // directly from Cronet's callbacks. Cronet callbacks must never block (a blocked
-    // callback thread would stall onWriteCompleted and deadlock a full-duplex stream),
-    // and suspending onResult here would do exactly that. The unbounded channel keeps a
-    // single FIFO ordering of Headers -> Message* -> Complete; the consumer applies
-    // backpressure to the application without holding up the network thread.
+    // A single reused read buffer. Only one Cronet read is ever outstanding at a time
+    // (the next read is issued only after the previous onReadCompleted), so reuse is safe.
+    private val readBuffer = ByteBuffer.allocateDirect(READ_BUFFER_SIZE)
+
+    // Read flow control. Cronet callbacks cannot suspend, so results are handed to a
+    // dedicated consumer coroutine via a channel; but an unbounded channel plus an
+    // eagerly-issued next read would let a fast server outrun a slow consumer and buffer
+    // response data without limit. Instead the next read is deferred until the consumer
+    // has delivered all messages from the current read (pendingMessages == 0), so the
+    // application's backpressure reaches the network. Ordering (Headers -> Message* ->
+    // Complete) is preserved by the single-consumer FIFO channel.
     private val results = Channel<StreamResult<Buffer>>(Channel.UNLIMITED)
     private val consumerScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val pendingMessages = AtomicInteger(0)
+    private val nextReadArmed = AtomicBoolean(false)
 
     init {
         consumerScope.launch {
             try {
                 for (result in results) {
                     onResult(result)
+                    if (result is StreamResult.Message) {
+                        pendingMessages.decrementAndGet()
+                        // Drive the next read on the callback executor (see maybeRequestNextRead).
+                        callbackExecutor.execute { maybeRequestNextRead() }
+                    }
                 }
             } finally {
                 consumerScope.cancel()
             }
+        }
+    }
+
+    /**
+     * Issues the next Cronet read once the consumer has drained the messages from the
+     * previous read (and a read has been armed). The atomic arm flag guarantees exactly
+     * one read is issued. This must run on [callbackExecutor]: Cronet's `read()` has to be
+     * driven from its callback executor, so the consumer coroutine posts here rather than
+     * calling it directly. [readBuffer] has already been fully consumed by the reframer by
+     * the time this runs, so reusing it is safe.
+     */
+    private fun maybeRequestNextRead() {
+        if (completed.get()) {
+            return
+        }
+        if (pendingMessages.get() == 0 && nextReadArmed.compareAndSet(true, false)) {
+            readBuffer.clear()
+            stream.read(readBuffer)
         }
     }
 
@@ -166,7 +198,8 @@ internal class CronetStream(
                 stream.cancel()
                 return
             }
-            stream.read(ByteBuffer.allocateDirect(READ_BUFFER_SIZE))
+            readBuffer.clear()
+            stream.read(readBuffer)
         }
 
         override fun onReadCompleted(
@@ -178,6 +211,7 @@ internal class CronetStream(
             byteBuffer.flip()
             val messages = reframer.push(byteBuffer)
             for (message in messages) {
+                pendingMessages.incrementAndGet()
                 emit(StreamResult.Message(message))
             }
             if (endOfStream) {
@@ -189,10 +223,23 @@ internal class CronetStream(
                 // server-streaming RPC, or a server that ends early), which would hang the
                 // RPC forever. The protocol layer cancels the half-open stream via
                 // onReceiveClose once it observes this completion.
-                emitComplete(null)
+                if (reframer.hasPartialData()) {
+                    // A clean end-of-stream left a truncated envelope buffered; surface it
+                    // as an error rather than silently dropping the partial frame.
+                    emitComplete(
+                        ConnectException(
+                            code = Code.INTERNAL_ERROR,
+                            message = "stream closed with an incomplete message frame",
+                        ),
+                    )
+                } else {
+                    emitComplete(null)
+                }
             } else {
-                byteBuffer.clear()
-                stream.read(byteBuffer)
+                // Defer the next read until the consumer has delivered the messages from
+                // this one, so a slow consumer applies backpressure to the network.
+                nextReadArmed.set(true)
+                maybeRequestNextRead()
             }
         }
 

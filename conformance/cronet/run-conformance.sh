@@ -88,10 +88,11 @@ run_case() {
   fi
 
   # Run the conformance suite; its client command is the bridge, which dials the
-  # adb-forwarded control socket and relays frames to the device.
+  # adb-forwarded control socket and relays frames to the device. Capture the exit code
+  # with `|| rc=$?` so `set -e` does not abort before the cleanup/error-log below.
+  local rc=0
   CONFORMANCE_BRIDGE_PORT="$PORT" CONFORMANCE_BRIDGE_HOST="127.0.0.1" CONFORMANCE_ADB="$ADB" \
-    "$CONNECT_CONFORMANCE" $CONNECT_CONFORMANCE_ARGS --conf "$config" --cert "$CERT" --key "$KEY" -- "$BRIDGE"
-  local rc=$?
+    "$CONNECT_CONFORMANCE" $CONNECT_CONFORMANCE_ARGS --conf "$config" --cert "$CERT" --key "$KEY" -- "$BRIDGE" || rc=$?
 
   wait "$instr_pid" || true
   "$ADB" forward --remove tcp:"$PORT" >/dev/null 2>&1 || true

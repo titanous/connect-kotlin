@@ -28,13 +28,17 @@ import org.junit.Test
 import java.nio.ByteBuffer
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 
 class CronetStreamTest {
+    // Runs tasks inline; the next-read posts in CronetStream just call straight through.
+    private val directExecutor = Executor { it.run() }
+
     @Test
     fun emitsHeadersMessagesThenCompleteWithTrailers() = runBlockingTest {
         val results = CopyOnWriteArrayList<StreamResult<Buffer>>()
-        val cronetStream = CronetStream { results.add(it) }
+        val cronetStream = CronetStream({ results.add(it) }, directExecutor)
         val fake = FakeBidirectionalStream()
         cronetStream.attach(fake)
 
@@ -47,6 +51,7 @@ class CronetStreamTest {
         cb.onResponseTrailersReceived(fake, response(200), headerBlock(mapOf("grpc-status" to "0")))
         cb.onReadCompleted(fake, response(200), readBuffer(payload), true)
 
+        awaitResults(results, 4)
         assertThat(results[0]).isInstanceOf(StreamResult.Headers::class.java)
         assertThat((results[0] as StreamResult.Headers).headers["content-type"]).containsExactly("application/grpc")
         assertThat(results[1]).isInstanceOf(StreamResult.Message::class.java)
@@ -59,12 +64,13 @@ class CronetStreamTest {
     @Test
     fun nonOkStatusEmitsCompleteWithMappedCode() = runBlockingTest {
         val results = CopyOnWriteArrayList<StreamResult<Buffer>>()
-        val cronetStream = CronetStream { results.add(it) }
+        val cronetStream = CronetStream({ results.add(it) }, directExecutor)
         val fake = FakeBidirectionalStream()
         cronetStream.attach(fake)
 
         cronetStream.callback.onResponseHeadersReceived(fake, response(404))
 
+        awaitResults(results, 2)
         assertThat(results[0]).isInstanceOf(StreamResult.Headers::class.java)
         val complete = results[1] as StreamResult.Complete
         assertThat(complete.cause?.code).isEqualTo(Code.fromHTTPStatus(404))
@@ -72,9 +78,27 @@ class CronetStreamTest {
     }
 
     @Test
+    fun truncatedFrameAtEndOfStreamCompletesWithError() = runBlockingTest {
+        val results = CopyOnWriteArrayList<StreamResult<Buffer>>()
+        val cronetStream = CronetStream({ results.add(it) }, directExecutor)
+        val fake = FakeBidirectionalStream()
+        cronetStream.attach(fake)
+
+        val cb = cronetStream.callback
+        cb.onResponseHeadersReceived(fake, response(200, mapOf("content-type" to "application/grpc")))
+        // Header declares a 5-byte body but only 2 body bytes arrive before end-of-stream.
+        val truncated = byteArrayOf(0, 0, 0, 0, 5, 1, 2)
+        cb.onReadCompleted(fake, response(200), readBuffer(truncated), true)
+
+        awaitResults(results, 2)
+        val complete = results.last() as StreamResult.Complete
+        assertThat(complete.cause?.code).isEqualTo(Code.INTERNAL_ERROR)
+    }
+
+    @Test
     fun cancelEmitsCanceledComplete() = runBlockingTest {
         val results = CopyOnWriteArrayList<StreamResult<Buffer>>()
-        val cronetStream = CronetStream { results.add(it) }
+        val cronetStream = CronetStream({ results.add(it) }, directExecutor)
         val fake = FakeBidirectionalStream()
         cronetStream.attach(fake)
 
@@ -82,13 +106,14 @@ class CronetStreamTest {
         assertThat(fake.canceled).isTrue()
 
         cronetStream.callback.onCanceled(fake, null)
+        awaitResults(results, 1)
         val complete = results.last() as StreamResult.Complete
         assertThat(complete.cause?.code).isEqualTo(Code.CANCELED)
     }
 
     @Test
     fun sendClosePerformsEmptyEndOfStreamWrite() = runBlockingTest {
-        val cronetStream = CronetStream { }
+        val cronetStream = CronetStream({ }, directExecutor)
         val fake = FakeBidirectionalStream()
         cronetStream.attach(fake)
         cronetStream.callback.onStreamReady(fake)
@@ -106,7 +131,7 @@ class CronetStreamTest {
 
     @Test
     fun sendHonorsWriteBackpressure() = runBlockingTest {
-        val cronetStream = CronetStream { }
+        val cronetStream = CronetStream({ }, directExecutor)
         val fake = FakeBidirectionalStream()
         cronetStream.attach(fake)
         cronetStream.callback.onStreamReady(fake)
@@ -131,6 +156,16 @@ class CronetStreamTest {
     // Wraps runBlocking so the @Test methods return Unit (JUnit 4 requires void).
     private fun runBlockingTest(block: suspend CoroutineScope.() -> Unit) {
         runBlocking { block() }
+    }
+
+    // Results are delivered by CronetStream's consumer coroutine (Dispatchers.Default), so
+    // wait for the expected count rather than asserting immediately (avoids scheduler flakiness).
+    private fun awaitResults(results: List<StreamResult<Buffer>>, atLeast: Int, timeoutMs: Long = 2_000) {
+        val deadlineNanos = System.nanoTime() + timeoutMs * 1_000_000
+        while (results.size < atLeast && System.nanoTime() < deadlineNanos) {
+            Thread.sleep(5)
+        }
+        check(results.size >= atLeast) { "expected >= $atLeast results, got ${results.size}" }
     }
 
     private fun envelope(payload: ByteArray): ByteArray {
