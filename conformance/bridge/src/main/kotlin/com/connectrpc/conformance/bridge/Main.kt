@@ -15,6 +15,8 @@
 package com.connectrpc.conformance.bridge
 
 import com.connectrpc.conformance.v1.ClientCompatRequest
+import java.net.ConnectException
+import java.net.InetSocketAddress
 import java.net.Socket
 
 /**
@@ -34,7 +36,7 @@ fun main() {
         ).toInt()
     val adbCommand = System.getenv("CONFORMANCE_ADB") ?: "adb"
 
-    Socket(host, port).use { socket ->
+    connectWithRetry(host, port).use { socket ->
         socket.tcpNoDelay = true
         Bridge(
             runnerIn = System.`in`,
@@ -46,6 +48,30 @@ fun main() {
         ).run()
     }
 }
+
+/**
+ * Connects to the device control socket, retrying for a short while because the
+ * on-device instrumented test may not have started listening yet when the bridge launches.
+ */
+private fun connectWithRetry(host: String, port: Int): Socket {
+    val deadline = System.nanoTime() + CONNECT_TIMEOUT_NANOS
+    var lastError: Exception? = null
+    while (System.nanoTime() < deadline) {
+        try {
+            val socket = Socket()
+            socket.connect(InetSocketAddress(host, port), CONNECT_ATTEMPT_TIMEOUT_MILLIS)
+            return socket
+        } catch (e: ConnectException) {
+            lastError = e
+            Thread.sleep(CONNECT_RETRY_INTERVAL_MILLIS)
+        }
+    }
+    throw RuntimeException("could not connect to device control socket $host:$port", lastError)
+}
+
+private const val CONNECT_TIMEOUT_NANOS = 60_000_000_000L // 60s
+private const val CONNECT_ATTEMPT_TIMEOUT_MILLIS = 1_000
+private const val CONNECT_RETRY_INTERVAL_MILLIS = 250L
 
 /** [Adb] implementation that shells out to the `adb` executable. */
 class ProcessAdb(private val adb: String) : Adb {

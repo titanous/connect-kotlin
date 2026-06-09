@@ -1,0 +1,30 @@
+# Cronet driver (google-javalite) unary conformance features.
+#
+# Differences from the okhttp lite-unary config:
+# - supportsH2c: false  -> Cronet cannot do cleartext HTTP/2, so HTTP/2 only runs over TLS.
+# - supportsTls: true   -> HTTP/2 coverage comes from TLS cases.
+# Client-cert mTLS is unsupported by Cronet, so supportsTlsClientCerts is left unset.
+features:
+  versions:
+    - HTTP_VERSION_1
+    - HTTP_VERSION_2
+  protocols:
+    - PROTOCOL_CONNECT
+    - PROTOCOL_GRPC
+    - PROTOCOL_GRPC_WEB
+  codecs:
+    - CODEC_PROTO
+    # Lite does not support JSON
+  compressions:
+    - COMPRESSION_IDENTITY
+    - COMPRESSION_GZIP
+  streamTypes:
+    # This config file only runs unary RPC test cases,
+    # so that we can run them all three ways: suspend,
+    # callback, and blocking.
+    - STREAM_TYPE_UNARY
+  supportsH2c: false
+  supportsTls: true
+  # Cronet does not support client-certificate mTLS.
+  #supportsTlsClientCerts: true
+  supportsMessageReceiveLimit: false

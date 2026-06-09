@@ -1,0 +1,30 @@
+# Cronet driver (google-java) streaming conformance features.
+#
+# Streaming uses Cronet's BidirectionalStream, which is HTTP/2/QUIC-only, so:
+# - versions lists HTTP_VERSION_2 only (no HTTP/1.1 streaming).
+# - supportsH2c: false -> HTTP/2 streaming runs over TLS only.
+# Client-cert mTLS is unsupported by Cronet, so supportsTlsClientCerts is left unset.
+features:
+  versions:
+    - HTTP_VERSION_2
+  protocols:
+    - PROTOCOL_CONNECT
+    - PROTOCOL_GRPC
+    - PROTOCOL_GRPC_WEB
+  codecs:
+    - CODEC_PROTO
+    - CODEC_JSON
+  compressions:
+    - COMPRESSION_IDENTITY
+    - COMPRESSION_GZIP
+  streamTypes:
+    # This config file only runs stream RPC test cases.
+    - STREAM_TYPE_CLIENT_STREAM
+    - STREAM_TYPE_SERVER_STREAM
+    - STREAM_TYPE_HALF_DUPLEX_BIDI_STREAM
+    - STREAM_TYPE_FULL_DUPLEX_BIDI_STREAM
+  supportsH2c: false
+  supportsTls: true
+  # Cronet does not support client-certificate mTLS.
+  #supportsTlsClientCerts: true
+  supportsMessageReceiveLimit: false

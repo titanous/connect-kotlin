@@ -76,6 +76,19 @@ runconformance: generate $(CONNECT_CONFORMANCE)
 		--known-failing @conformance/client/known-failing-stream-cases.txt -- \
 		conformance/client/google-java/build/install/google-java/bin/google-java
 
+.PHONY: runconformance-cronet
+runconformance-cronet: generate $(CONNECT_CONFORMANCE) ## Run conformance against the Cronet driver from a running Google Play emulator.
+	./gradlew $(GRADLE_ARGS) \
+		conformance:bridge:installDist \
+		conformance:client:cronet-android-google-java:assembleDebugAndroidTest \
+		conformance:client:cronet-android-google-javalite:assembleDebugAndroidTest
+	CONNECT_CONFORMANCE="$(abspath $(CONNECT_CONFORMANCE))" \
+	BRIDGE="$(abspath conformance/bridge/build/install/bridge/bin/bridge)" \
+	CERT="$(abspath conformance/cronet/certs/cert.pem)" \
+	KEY="$(abspath conformance/cronet/certs/key.pem)" \
+	CONNECT_CONFORMANCE_ARGS="$(CONNECT_CONFORMANCE_ARGS)" \
+	bash conformance/cronet/run-conformance.sh
+
 ifeq ($(UNAME_OS),Darwin)
 PROTOC_OS := osx
 ifeq ($(UNAME_ARCH),arm64)

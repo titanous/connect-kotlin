@@ -49,6 +49,7 @@ class ConformanceCronetTest {
         val arguments = InstrumentationRegistry.getArguments()
         val style = arguments.getString("style") ?: "suspend"
         val port = (arguments.getString("port") ?: DEFAULT_CONTROL_PORT).toInt()
+        val verbosity = arguments.getString("verbosity")
 
         // Install the Play Services Cronet provider before creating an engine.
         Tasks.await(CronetProviderInstaller.installProvider(context))
@@ -56,7 +57,11 @@ class ConformanceCronetTest {
         val executor = Executors.newCachedThreadPool()
 
         try {
-            val clientArgs = ClientArgs.parseArgs(arrayOf("--style", style))
+            val argList = mutableListOf("--style", style)
+            if (verbosity != null) {
+                argList += listOf("-v", verbosity)
+            }
+            val clientArgs = ClientArgs.parseArgs(argList.toTypedArray())
             val transport = CronetConformanceTransport(
                 clientArgs,
                 JavaHelpers::serializationStrategy,
